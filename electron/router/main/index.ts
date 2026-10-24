@@ -1,4 +1,4 @@
-import { BrowserWindow, systemPreferences } from 'electron'
+import { app, BrowserWindow, systemPreferences } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TWindows } from '../type'
@@ -99,26 +99,24 @@ class MainWindow implements TWindows {
 
 	show() {
 		/** 截屏期间任何路径都不允许启动器浮到遮罩上 */
-		if (isCaptureSessionActive()) return
+		if (isCaptureSessionActive() || !this.instance) return
 
 		const { x, y } = getCenterPositionBoundByRouter(this.routerName)
-		this.instance?.setBounds({
+		this.instance.setBounds({
 			x,
 			y,
 		})
-		this.instance?.setOpacity(1)
-		// 设置窗口位置并显示
-		this.instance?.setVisibleOnAllWorkspaces(true, {
+		this.instance.setOpacity(1)
+		this.instance.setVisibleOnAllWorkspaces(true, {
 			visibleOnFullScreen: true,
-			skipTransformProcessType: false,
+			skipTransformProcessType: true,
 		})
-		// 确保窗口显示和焦点设置之间有足够的延迟
-		setTimeout(() => {
-			if (isCaptureSessionActive()) return
-			this.instance?.show()
-			this.instance?.focus()
-			this.instance?.webContents.send('window-shown')
-		}, 100)
+		this.instance.show()
+		if (is_mac) {
+			app.focus({ steal: true })
+		}
+		this.instance.focus()
+		this.instance.webContents.send('window-shown')
 	}
 
 	close() {

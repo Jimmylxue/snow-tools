@@ -1,5 +1,9 @@
 import type {
 	TUpyunConfigState,
+	TUpyunDeletePayload,
+	TUpyunDeleteResult,
+	TUpyunListHistoryPayload,
+	TUpyunListHistoryResult,
 	TUpyunSavePayload,
 	TUpyunSaveResult,
 	TUpyunUploadPayload,
@@ -23,4 +27,12 @@ export function clearUpyunConfig() {
 
 export function uploadImageToUpyun(payload: TUpyunUploadPayload) {
 	return ipc.invoke('UPYUN_UPLOAD', payload) as Promise<TUpyunUploadResult>
+}
+
+export function listUpyunHistory(payload: TUpyunListHistoryPayload = {}) {
+	return ipc.invoke('UPYUN_LIST_HISTORY', payload) as Promise<TUpyunListHistoryResult>
+}
+
+export function deleteUpyunFile(payload: TUpyunDeletePayload) {
+	return ipc.invoke('UPYUN_DELETE_FILE', payload) as Promise<TUpyunDeleteResult>
 }
