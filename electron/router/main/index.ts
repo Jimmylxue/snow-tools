@@ -1,4 +1,4 @@
-import { app, BrowserWindow, systemPreferences } from 'electron'
+import { BrowserWindow, systemPreferences } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TWindows } from '../type'
@@ -25,6 +25,11 @@ class MainWindow implements TWindows {
 		const { x, y } = getCenterPositionBoundByRouter(this.routerName)
 		this.instance = new BrowserWindow({
 			icon: path.join(process.env.VITE_PUBLIC || '', 'logo.png'),
+			/**
+			 * macOS 上用 panel：show 不激活 App（NonactivatingPanel），
+			 * 否则 activateIgnoringOtherApps 会让系统先切回窗口归属的桌面再显示。
+			 */
+			type: is_mac ? 'panel' : undefined,
 			webPreferences: {
 				preload: path.join(__dirname, 'preload.mjs'),
 			},
@@ -112,9 +117,6 @@ class MainWindow implements TWindows {
 			skipTransformProcessType: true,
 		})
 		this.instance.show()
-		if (is_mac) {
-			app.focus({ steal: true })
-		}
 		this.instance.focus()
 		this.instance.webContents.send('window-shown')
 	}
