@@ -1,4 +1,11 @@
-export type Tool = 'select' | 'draw' | 'rect' | 'text' | 'mosaic' | 'eraser'
+export type Tool =
+	| 'select'
+	| 'draw'
+	| 'rect'
+	| 'arrow'
+	| 'text'
+	| 'mosaic'
+	| 'eraser'
 
 export type Position = {
 	x: number
@@ -77,6 +84,14 @@ export type TSelectionDrag =
 		originX: number
 		originY: number
 	}
+
+/** 箭头标注，坐标为画布设备像素，从 start 指向 end */
+export type TArrowAnnotation = {
+	start: Position
+	end: Position
+	color: string
+	width: number
+}
 
 /** 画笔类笔画；涂鸦、马赛克、橡皮擦存在同一个有序数组里，层序才正确 */
 export type TPaintStroke =

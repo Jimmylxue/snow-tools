@@ -3,6 +3,7 @@ import {
 	Check,
 	Eraser,
 	Grid3x3,
+	MoveUpRight,
 	Pencil,
 	Pin,
 	Square,
@@ -22,6 +23,7 @@ type TProps = {
 			| 'SELECT'
 			| 'DRAW'
 			| 'RECT'
+			| 'ARROW'
 			| 'TEXT'
 			| 'MOSAIC'
 			| 'ERASER'
@@ -53,10 +55,16 @@ type TProps = {
 const TOOL_BUTTONS: Array<{
 	tool: Tool
 	title: string
-	event: 'RECT' | 'DRAW' | 'TEXT' | 'MOSAIC' | 'ERASER'
+	event: 'RECT' | 'ARROW' | 'DRAW' | 'TEXT' | 'MOSAIC' | 'ERASER'
 	icon: ReactNode
 }> = [
 	{ tool: 'rect', title: '框选', event: 'RECT', icon: <Square className="w-4 h-4" /> },
+	{
+		tool: 'arrow',
+		title: '箭头',
+		event: 'ARROW',
+		icon: <MoveUpRight className="w-4 h-4" />,
+	},
 	{ tool: 'draw', title: '涂鸦', event: 'DRAW', icon: <Pencil className="w-4 h-4" /> },
 	{ tool: 'text', title: '文字', event: 'TEXT', icon: <Type className="w-4 h-4" /> },
 	{
@@ -184,11 +192,13 @@ export function ToolBar({
 	visible,
 }: TProps) {
 	const toolbarRef = useRef<HTMLDivElement>(null)
+	const panelRef = useRef<HTMLDivElement>(null)
 
 	const [toolbarSize, setToolbarSize] = useState({
 		width: 0,
 		height: 0,
 	})
+	const [panelHeight, setPanelHeight] = useState(0)
 	const margin = 8
 
 	/** 文字工具下同一个滑杆控制字号 */
@@ -219,11 +229,30 @@ export function ToolBar({
 	}, [show])
 
 	/**
+	 * 样式面板和工具栏是同一组浮层，面板高度也要参与定位，
+	 * 否则靠近屏幕底部时面板会被裁到屏幕外。
+	 */
+	useLayoutEffect(() => {
+		if (!show || activeToolIndex < 0 || !panelRef.current) {
+			setPanelHeight(0)
+			return
+		}
+
+		const { height } = panelRef.current.getBoundingClientRect()
+
+		setPanelHeight(prev =>
+			prev === Math.ceil(height) ? prev : Math.ceil(height),
+		)
+	}, [show, activeToolIndex])
+
+	/**
 	 * 定位在渲染期同步算出来，不再经过 useState + useEffect。
 	 * 之前是 effect 里 setState，位置永远比选区慢一帧，
 	 * 拖动选区时就会看到工具栏"追着跑"的延迟感。
 	 */
-	const position = useMemo<TAbsolutePosition | undefined>(() => {
+	const position = useMemo<
+		(TAbsolutePosition & { panelUp: boolean }) | undefined
+	>(() => {
 		if (!selection || !containerRect || toolbarSize.width <= 0 || !source) {
 			return undefined
 		}
@@ -235,20 +264,33 @@ export function ToolBar({
 		const selectionBottom = (bounds.top + bounds.height) / source.scaleFactor
 		const selectionTop = bounds.top / source.scaleFactor
 
+		/** 工具栏和样式面板是一组浮层，避让屏幕边缘时按整组高度计算 */
+		const stackHeight =
+			toolbarSize.height + (panelHeight > 0 ? margin + panelHeight : 0)
+
 		// 计算可用空间
 		const spaceBelow = containerRect.height - selectionBottom - margin
 		const spaceAbove = selectionTop - margin
 
-		// 决定显示位置（优先下方，然后上方，最后选区内部）
 		let top: number
+		let panelUp = false
 
-		if (spaceBelow >= toolbarSize.height) {
+		if (spaceBelow >= stackHeight) {
 			top = selectionBottom + margin // 下方
-		} else if (spaceAbove >= toolbarSize.height) {
-			top = selectionTop - toolbarSize.height - margin // 上方
+		} else if (spaceAbove >= stackHeight) {
+			/** 下方放不下就整组翻到选区上方，面板改挂在工具栏上边，不会盖住选区 */
+			top = selectionTop - margin - toolbarSize.height
+			panelUp = true
 		} else {
-			top = selectionTop + margin // 选区内部
+			top = selectionTop + margin // 选区几乎占满屏幕，退到选区内部
 		}
+
+		/** 兜底贴边：无论上面选到哪种方案，整组浮层都不允许超出屏幕 */
+		const bottomLimit =
+			panelUp || panelHeight === 0
+				? containerRect.height - toolbarSize.height
+				: containerRect.height - stackHeight
+		top = Math.min(Math.max(top, 0), Math.max(0, bottomLimit))
 
 		// 水平位置调整（确保不超出容器）
 		let left = Math.min(selectionLeft, selectionRight)
@@ -259,10 +301,12 @@ export function ToolBar({
 			left = 0
 		}
 
-		return { top, left }
-	}, [selection, containerRect, toolbarSize, source])
+		return { top, left, panelUp }
+	}, [selection, containerRect, toolbarSize, panelHeight, source])
 
-	/** 面板挂在激活的工具按钮下方，并保证不出工具栏右边界 */
+	const panelUp = position?.panelUp ?? false
+
+	/** 面板挂在激活的工具按钮旁（默认下方，放不下时翻到上方），并保证不出工具栏右边界 */
 	const panelLeft = Math.max(
 		0,
 		Math.min(
@@ -333,7 +377,10 @@ export function ToolBar({
 
 			{activeToolIndex >= 0 && (
 				<div
-					className="absolute top-full mt-2 z-[60] rounded-lg border border-[#4A4A4A] bg-[#383838] p-2 shadow-xl"
+					ref={panelRef}
+					className={`absolute z-[60] rounded-lg border border-[#4A4A4A] bg-[#383838] p-2 shadow-xl ${
+						panelUp ? 'bottom-full mb-2' : 'top-full mt-2'
+					}`}
 					style={{ left: panelLeft, width: STYLE_PANEL_WIDTH }}
 				>
 					{isMosaicMode ? (

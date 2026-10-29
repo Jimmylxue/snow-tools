@@ -1,4 +1,9 @@
-import { SelectionRect, TSelectionHandle, TSelectionBounds } from '../type'
+import {
+	Position,
+	SelectionRect,
+	TSelectionHandle,
+	TSelectionBounds,
+} from '../type'
 
 /** 选区允许缩到的最小边长（画布设备像素），低于初次框选的 10px 阈值，不会把选区判成无效 */
 export const SELECTION_MIN_SIZE = 12
@@ -101,6 +106,30 @@ export function getSelectionBounds(
 		top,
 		width: Math.abs(selection.end.x - selection.start.x),
 		height: Math.abs(selection.end.y - selection.start.y),
+	}
+}
+
+/** 点是否落在选区内，边界上的点算在内 */
+export function isPositionInBounds(
+	position: Position,
+	bounds: TSelectionBounds,
+) {
+	return (
+		position.x >= bounds.left &&
+		position.x <= bounds.left + bounds.width &&
+		position.y >= bounds.top &&
+		position.y <= bounds.top + bounds.height
+	)
+}
+
+/** 把点收进选区内部，拖出选区时贴着边界停住 */
+export function clampPositionToBounds(
+	position: Position,
+	bounds: TSelectionBounds,
+): Position {
+	return {
+		x: clamp(position.x, bounds.left, bounds.left + bounds.width),
+		y: clamp(position.y, bounds.top, bounds.top + bounds.height),
 	}
 }
 

@@ -1,4 +1,10 @@
-import { Position, SelectionRect, TPaintStroke, TTextAnnotation } from '../type'
+import {
+	Position,
+	SelectionRect,
+	TArrowAnnotation,
+	TPaintStroke,
+	TTextAnnotation,
+} from '../type'
 
 /** 输入框预览和画布最终渲染必须用同一套字体设置，否则提交后位置会跳 */
 export const CAPTURER_TEXT_FONT_FAMILY =
@@ -247,6 +253,55 @@ function drawPaintLayers(
 }
 
 /**
+ * 箭头标注：线段 + 末端实心三角箭头。
+ * 线头缩进到三角内部、三角尺寸随拖动距离收敛，短箭头也不会画成畸形的残片。
+ */
+function drawArrow(ctx: CanvasRenderingContext2D, arrow: TArrowAnnotation) {
+	const { start, end, color, width } = arrow
+	const dx = end.x - start.x
+	const dy = end.y - start.y
+	const length = Math.hypot(dx, dy)
+
+	if (length < 1) return
+
+	const angle = Math.atan2(dy, dx)
+	const headLength = Math.min(Math.max(width * 4.5, 12), length)
+	const headWidth = Math.min(Math.max(width * 2.4, 8), length * 0.9)
+	const shaftLength = Math.max(length - headLength * 0.75, 0)
+
+	ctx.save()
+	ctx.strokeStyle = color
+	ctx.fillStyle = color
+	ctx.lineWidth = width
+	ctx.lineCap = 'round'
+	ctx.lineJoin = 'round'
+
+	if (shaftLength > 0) {
+		ctx.beginPath()
+		ctx.moveTo(start.x, start.y)
+		ctx.lineTo(
+			start.x + Math.cos(angle) * shaftLength,
+			start.y + Math.sin(angle) * shaftLength,
+		)
+		ctx.stroke()
+	}
+
+	const baseX = end.x - Math.cos(angle) * headLength
+	const baseY = end.y - Math.sin(angle) * headLength
+	const normalX = -Math.sin(angle) * (headWidth / 2)
+	const normalY = Math.cos(angle) * (headWidth / 2)
+
+	ctx.beginPath()
+	ctx.moveTo(end.x, end.y)
+	ctx.lineTo(baseX + normalX, baseY + normalY)
+	ctx.lineTo(baseX - normalX, baseY - normalY)
+	ctx.closePath()
+	ctx.fill()
+
+	ctx.restore()
+}
+
+/**
  * 从已合成标注的画布上按选区裁出设备像素图，
  * 主进程拿到的就是最终结果，不再二次截屏
  */
@@ -304,6 +359,8 @@ export function drawCanvasImage(
 	paints: TPaintStroke[],
 	currentPaint: TPaintStroke | null,
 	texts: TTextAnnotation[],
+	arrows: TArrowAnnotation[],
+	currentArrow: TArrowAnnotation | null,
 ) {
 	const ctx = canvas.getContext('2d', { colorSpace: 'display-p3' })!
 	ctx.clearRect(0, 0, canvas.width, canvas.height)
@@ -372,6 +429,15 @@ export function drawCanvasImage(
 		ctx.strokeStyle = currentRectangle.color
 		ctx.lineWidth = currentRectangle.width
 		ctx.strokeRect(x, y, width, height)
+	}
+
+	// 绘制所有已保存的箭头，压在矩形之上、画笔之下
+	arrows.forEach(arrow => {
+		drawArrow(ctx, arrow)
+	})
+
+	if (currentArrow) {
+		drawArrow(ctx, currentArrow)
 	}
 
 	// 画笔 / 马赛克 / 橡皮擦压在同一条有序图层上，压在矩形之上、文字之下

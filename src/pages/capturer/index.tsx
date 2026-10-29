@@ -9,6 +9,7 @@ import { PixelColor } from './components/PixelColor'
 import {
 	Position,
 	SelectionRect,
+	TArrowAnnotation,
 	TCurrentMouseInfo,
 	TPaintStroke,
 	Tool,
@@ -38,8 +39,10 @@ import {
 } from './utils/canvas'
 import { getScaledPosition } from './utils/utils'
 import {
+	clampPositionToBounds,
 	getSelectionBounds,
 	getSelectionHandleCursor,
+	isPositionInBounds,
 	moveSelection,
 	resizeSelection,
 	selectionFromBounds,
@@ -118,6 +121,11 @@ export function Capturer() {
 		color: string
 		width: number
 	} | null>(null)
+	/** 箭头标注与正在拖动的箭头 */
+	const [arrows, setArrows] = useState<TArrowAnnotation[]>([])
+	const [currentArrow, setCurrentArrow] = useState<TArrowAnnotation | null>(
+		null,
+	)
 
 	// 处理截屏通知
 	useEffect(() => {
@@ -138,6 +146,8 @@ export function Capturer() {
 			setCurrentPaint(null)
 			setRectangles([])
 			setCurrentRectangle(null)
+			setArrows([])
+			setCurrentArrow(null)
 			setTexts([])
 			setEditingText(null)
 			setTextDraft('')
@@ -237,7 +247,9 @@ export function Capturer() {
 	}
 
 	/** 工具按钮按复选处理：再点一次当前工具即取消选择，回到无工具状态 */
-	const toggleTool = (tool: 'rect' | 'draw' | 'text' | 'mosaic' | 'eraser') => {
+	const toggleTool = (
+		tool: 'rect' | 'arrow' | 'draw' | 'text' | 'mosaic' | 'eraser',
+	) => {
 		setSelectedTextIndex(null)
 		setActiveTool(activeTool === tool ? 'select' : tool)
 	}
@@ -413,14 +425,9 @@ export function Capturer() {
 					if (!selection) return
 
 					const bounds = getSelectionBounds(selection)
-					const inside =
-						x >= bounds.left &&
-						x <= bounds.left + bounds.width &&
-						y >= bounds.top &&
-						y <= bounds.top + bounds.height
 
 					/** 选区内部按下：整块拖动选区，尺寸不变 */
-					if (inside) {
+					if (isPositionInBounds({ x, y }, bounds)) {
 						e.preventDefault()
 						startSelectionMove(x, y, bounds)
 						return
@@ -450,6 +457,22 @@ export function Capturer() {
 			} else if (activeTool === 'rect') {
 				setDrawing(true)
 				setCurrentRectangle({
+					start: { x, y },
+					end: { x, y },
+					color: drawColor,
+					width: drawWidth,
+				})
+			} else if (activeTool === 'arrow') {
+				/** 箭头只在选区内画，选区外按下直接忽略 */
+				if (
+					!selection ||
+					!isPositionInBounds({ x, y }, getSelectionBounds(selection))
+				) {
+					return
+				}
+
+				setDrawing(true)
+				setCurrentArrow({
 					start: { x, y },
 					end: { x, y },
 					color: drawColor,
@@ -598,6 +621,16 @@ export function Capturer() {
 					...prev!,
 					end: { x, y },
 				}))
+			} else if (drawing && currentArrow && activeTool === 'arrow') {
+				/** 终点收进选区，拖出选区时箭头贴着边界停住 */
+				const end = selection
+					? clampPositionToBounds({ x, y }, getSelectionBounds(selection))
+					: { x, y }
+
+				setCurrentArrow(prev => ({
+					...prev!,
+					end,
+				}))
 			}
 		},
 		[
@@ -606,6 +639,7 @@ export function Capturer() {
 			drawing,
 			currentPaint,
 			currentRectangle,
+			currentArrow,
 			showTools,
 			textTransform,
 		],
@@ -653,6 +687,20 @@ export function Capturer() {
 			setCurrentRectangle(null)
 		}
 
+		if (drawing && currentArrow && activeTool === 'arrow') {
+			/** 原地点击不产生残片箭头，拖动距离够了才提交 */
+			const length = Math.hypot(
+				currentArrow.end.x - currentArrow.start.x,
+				currentArrow.end.y - currentArrow.start.y,
+			)
+
+			if (length >= 4) {
+				setArrows(prev => [...prev, currentArrow])
+			}
+
+			setCurrentArrow(null)
+		}
+
 		setDrawing(false)
 		setTextTransform(null)
 	}, [
@@ -662,6 +710,7 @@ export function Capturer() {
 		drawing,
 		currentPaint,
 		currentRectangle,
+		currentArrow,
 		showTools,
 		selectionDrag,
 	])
@@ -706,6 +755,8 @@ export function Capturer() {
 				paints,
 				currentPaint,
 				finalTexts,
+				arrows,
+				currentArrow,
 			)
 
 			const params = {
@@ -750,6 +801,8 @@ export function Capturer() {
 			textDraft,
 			drawColor,
 			fontSize,
+			arrows,
+			currentArrow,
 		],
 	)
 
@@ -797,6 +850,8 @@ export function Capturer() {
 			paints,
 			currentPaint,
 			texts,
+			arrows,
+			currentArrow,
 		)
 	}, [
 		source,
@@ -807,6 +862,8 @@ export function Capturer() {
 		currentPaint,
 		backgroundImage,
 		texts,
+		arrows,
+		currentArrow,
 	])
 
 	useEffect(() => {
@@ -859,6 +916,9 @@ export function Capturer() {
 					setPaints([])
 					setCurrentPaint(null)
 					setRectangles([])
+					setCurrentRectangle(null)
+					setArrows([])
+					setCurrentArrow(null)
 					setTexts([])
 					setShowTools(false)
 					setActiveTool('select')
@@ -871,6 +931,8 @@ export function Capturer() {
 					setCurrentPaint(null)
 					setRectangles([])
 					setCurrentRectangle(null)
+					setArrows([])
+					setCurrentArrow(null)
 					setTexts([])
 					ipc.send('CAPTURE_LOG', 'CAPTURE_WINDOWS_CLOSE')
 					sendRouterClose('capturer')
@@ -1002,11 +1064,18 @@ export function Capturer() {
 				? 'move'
 				: 'default'
 
+	/** 箭头只在选区内可画，选区外光标退回普通箭头，拖出选区期间保持准星 */
 	const canvasCursor = isBrushTool
 		? 'none'
 		: activeTool === 'text'
 			? 'text'
-			: selectionCursor
+			: activeTool === 'arrow'
+				? drawing || cursorInsideSelection
+					? 'crosshair'
+					: 'default'
+				: activeTool === 'rect'
+					? 'crosshair'
+					: selectionCursor
 
 	return (
 		<div
@@ -1191,6 +1260,9 @@ export function Capturer() {
 						case 'RECT':
 							toggleTool('rect')
 							break
+						case 'ARROW':
+							toggleTool('arrow')
+							break
 						case 'TEXT':
 							toggleTool('text')
 							break
@@ -1205,6 +1277,8 @@ export function Capturer() {
 							setCurrentPaint(null)
 							setRectangles([])
 							setCurrentRectangle(null)
+							setArrows([])
+							setCurrentArrow(null)
 							setTexts([])
 							setEditingText(null)
 							setTextDraft('')
