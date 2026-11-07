@@ -16,7 +16,7 @@ import { VITE_DEV_SERVER_URL, RENDERER_DIST, is_mac } from '../../main'
 import { navigate } from '../core'
 import { TCaptureSaveParams } from './type'
 import { hoverWindows } from './hover'
-import { copyImageToClipboard } from '../../utils/storage'
+import { copyImageToClipboard, saveImageToSystem } from '../../utils/storage'
 import { getCurrentDisplay } from '../../utils/display'
 import { tagPngDisplayP3 } from '../../utils/pngColorProfile'
 import { NORMAL_SCREEN_SIZE, T_SCREEN_SIZE_TYPE } from '../../ipc/screen'
@@ -46,6 +46,8 @@ class CaptureWindow implements TWindows {
 
 	private screenCaptureDialogOpen = false
 
+	private saveFileDialogOpen = false
+
 	routerName: T_SCREEN_SIZE_TYPE = 'TRANSLATE'
 
 	public currentHotKey: string = ''
@@ -59,6 +61,32 @@ class CaptureWindow implements TWindows {
 				return
 			}
 			copyImageToClipboard(capture)
+		})
+
+		/** 另存为本地文件：弹系统保存框，保存成功后关闭遮罩，取消则保留标注继续编辑 */
+		ipcMain.on('CAPTURER_SAVE_FILE', async (_, source: TCaptureSaveParams) => {
+			const capture = this.getFinalCapture(source)
+			if (!capture || !this.instance || this.saveFileDialogOpen) {
+				return
+			}
+
+			this.saveFileDialogOpen = true
+
+			try {
+				const result = await saveImageToSystem(capture, this.instance)
+
+				if (result.success) {
+					this.close()
+				} else if (!result.canceled) {
+					void dialog.showMessageBox(this.instance, {
+						type: 'error',
+						message: '保存失败',
+						detail: result.message,
+					})
+				}
+			} finally {
+				this.saveFileDialogOpen = false
+			}
 		})
 
 		/**

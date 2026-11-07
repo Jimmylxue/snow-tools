@@ -6,14 +6,28 @@ export type Tool =
 	| 'text'
 	| 'mosaic'
 	| 'eraser'
+	| 'sticker'
 
 export type Position = {
 	x: number
 	y: number
 }
 
+/** 所有标注共用的层级值：创建时递增，越大越晚创建、画得越靠上 */
+export type TAnnotationBase = {
+	z: number
+}
+
+/** 框选标注 */
+export type TRectangleAnnotation = TAnnotationBase & {
+	start: Position
+	end: Position
+	color: string
+	width: number
+}
+
 /** 文字标注，坐标与字号均为画布设备像素，rotation 为绕文字包围盒中心的顺时针角度 */
-export type TTextAnnotation = {
+export type TTextAnnotation = TAnnotationBase & {
 	x: number
 	y: number
 	content: string
@@ -86,7 +100,7 @@ export type TSelectionDrag =
 	}
 
 /** 箭头标注，坐标为画布设备像素，从 start 指向 end */
-export type TArrowAnnotation = {
+export type TArrowAnnotation = TAnnotationBase & {
 	start: Position
 	end: Position
 	color: string
@@ -94,10 +108,50 @@ export type TArrowAnnotation = {
 }
 
 /** 画笔类笔画；涂鸦、马赛克、橡皮擦存在同一个有序数组里，层序才正确 */
-export type TPaintStroke =
-	| { kind: 'pen'; path: Position[]; color: string; width: number }
-	| { kind: 'mosaic'; path: Position[]; width: number }
-	| { kind: 'eraser'; path: Position[]; width: number }
+export type TPaintStroke = TAnnotationBase &
+	(
+		| { kind: 'pen'; path: Position[]; color: string; width: number }
+		| { kind: 'mosaic'; path: Position[]; width: number }
+		| { kind: 'eraser'; path: Position[]; width: number }
+	)
+
+/**
+ * 表情贴纸。
+ * 单独成对象而不是塞进 TPaintStroke：贴纸要能二次拖动、缩放、旋转，
+ * 笔画那种「一条路径画完就定死」的模型改不动它。
+ * 坐标、宽高均为画布设备像素，rotation 绕贴纸中心顺时针。
+ */
+export type TStickerAnnotation = TAnnotationBase & {
+	/** 对应表情库里的 id，插入次数统计要用 */
+	id: string
+	/** blob: URL，画布和 DOM 控制框共用同一份图 */
+	src: string
+	x: number
+	y: number
+	width: number
+	height: number
+	rotation: number
+}
+
+export type TStickerTransform =
+	| { mode: 'move'; index: number; offsetX: number; offsetY: number }
+	| {
+			mode: 'scale'
+			index: number
+			centerX: number
+			centerY: number
+			startDistance: number
+			startWidth: number
+			startHeight: number
+		}
+	| {
+			mode: 'rotate'
+			index: number
+			centerX: number
+			centerY: number
+			startAngle: number
+			startRotation: number
+		}
 
 export type TAbsolutePosition = {
 	left: number

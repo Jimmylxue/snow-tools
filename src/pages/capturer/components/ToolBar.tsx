@@ -1,12 +1,14 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
 	Check,
+	Download,
 	Eraser,
 	Grid3x3,
 	MoveUpRight,
 	Pencil,
 	Pin,
 	Square,
+	Sticker,
 	Trash2,
 	Type,
 	X,
@@ -14,6 +16,8 @@ import {
 import { SelectionRect, TAbsolutePosition, Tool } from '../type'
 import { TCapturerMessage } from '../oberver'
 import { getSelectionBounds } from '../utils/selection'
+import { StickerPanel, StickerPanelBoundary } from './StickerPanel'
+import { TStickerRecord } from '@/hooks/sticker/db'
 
 type TProps = {
 	activeState: string
@@ -27,9 +31,11 @@ type TProps = {
 			| 'TEXT'
 			| 'MOSAIC'
 			| 'ERASER'
+			| 'STICKER'
 			| 'CLEAR_DRAW'
 			| 'CANCEL'
 			| 'SAVE'
+			| 'SAVE_FILE'
 			| 'HOVER'
 	) => void
 	show: boolean
@@ -45,6 +51,8 @@ type TProps = {
 	onMosaicWidthChange: (width: number) => void
 	eraserWidth: number
 	onEraserWidthChange: (width: number) => void
+	/** 表情面板里选中一张，交给画布决定插到哪、多大 */
+	onPickSticker: (record: TStickerRecord) => void
 	source?: TCapturerMessage
 	/** 拖动/缩放选区期间禁用交互，避免工具栏挡在光标下误触按钮 */
 	interactive: boolean
@@ -55,7 +63,14 @@ type TProps = {
 const TOOL_BUTTONS: Array<{
 	tool: Tool
 	title: string
-	event: 'RECT' | 'ARROW' | 'DRAW' | 'TEXT' | 'MOSAIC' | 'ERASER'
+	event:
+		| 'RECT'
+		| 'ARROW'
+		| 'DRAW'
+		| 'TEXT'
+		| 'MOSAIC'
+		| 'ERASER'
+		| 'STICKER'
 	icon: ReactNode
 }> = [
 	{ tool: 'rect', title: '框选', event: 'RECT', icon: <Square className="w-4 h-4" /> },
@@ -79,6 +94,12 @@ const TOOL_BUTTONS: Array<{
 		event: 'ERASER',
 		icon: <Eraser className="w-4 h-4" />,
 	},
+	{
+		tool: 'sticker',
+		title: '表情包',
+		event: 'STICKER',
+		icon: <Sticker className="w-4 h-4" />,
+	},
 ]
 
 // uTools风格的颜色选项
@@ -97,12 +118,16 @@ const COLOR_OPTIONS = [
 const TOOL_SLOT_WIDTH = 36
 const STYLE_PANEL_WIDTH = 176
 
+/** 表情面板是四列网格，比样式面板宽得多，定位要单独算 */
+const STICKER_PANEL_WIDTH = 300
+
 function ToolButton({
 	title,
 	active,
 	danger,
 	warning,
 	success,
+	primary,
 	onClick,
 	children,
 }: {
@@ -111,6 +136,7 @@ function ToolButton({
 	danger?: boolean
 	warning?: boolean
 	success?: boolean
+	primary?: boolean
 	onClick: () => void
 	children: ReactNode
 }) {
@@ -122,7 +148,9 @@ function ToolButton({
 				? 'bg-[#FFA500] text-white hover:bg-[#EE9A00]'
 				: success
 					? 'bg-[#27C93F] text-white hover:bg-[#1DAD32]'
-					: 'bg-[#3A3A3A] text-[#D8D8D8] hover:bg-[#454545]'
+					: primary
+						? 'bg-[#1E90FF] text-white hover:bg-[#1A7EE0]'
+						: 'bg-[#3A3A3A] text-[#D8D8D8] hover:bg-[#454545]'
 
 	return (
 		<button
@@ -187,6 +215,7 @@ export function ToolBar({
 	onMosaicWidthChange,
 	eraserWidth,
 	onEraserWidthChange,
+	onPickSticker,
 	source,
 	interactive,
 	visible,
@@ -205,11 +234,15 @@ export function ToolBar({
 	const isTextMode = activeState === 'text'
 	const isMosaicMode = activeState === 'mosaic'
 	const isEraserMode = activeState === 'eraser'
+	const isStickerMode = activeState === 'sticker'
 	const sizeValue = isTextMode ? fontSize : drawWidth
 	const sizeRange = isTextMode ? { min: 12, max: 48 } : { min: 1, max: 20 }
 	const activeToolIndex = TOOL_BUTTONS.findIndex(
 		item => item.tool === activeState,
 	)
+
+	/** 表情面板比样式面板宽，贴边定位要用各自的宽度算 */
+	const panelWidth = isStickerMode ? STICKER_PANEL_WIDTH : STYLE_PANEL_WIDTH
 
 	/**
 	 * 动态计算工具栏尺寸。
@@ -231,19 +264,30 @@ export function ToolBar({
 	/**
 	 * 样式面板和工具栏是同一组浮层，面板高度也要参与定位，
 	 * 否则靠近屏幕底部时面板会被裁到屏幕外。
+	 *
+	 * 表情面板高度会随导入进度、列表懒加载变化，用 ResizeObserver 跟着测，
+	 * 只在工具切换时量一次的话，面板定位会停在初始高度上。
 	 */
 	useLayoutEffect(() => {
-		if (!show || activeToolIndex < 0 || !panelRef.current) {
+		const panel = panelRef.current
+
+		if (!show || activeToolIndex < 0 || !panel) {
 			setPanelHeight(0)
 			return
 		}
 
-		const { height } = panelRef.current.getBoundingClientRect()
+		const measure = () => {
+			const height = Math.ceil(panel.getBoundingClientRect().height)
+			setPanelHeight(prev => (prev === height ? prev : height))
+		}
 
-		setPanelHeight(prev =>
-			prev === Math.ceil(height) ? prev : Math.ceil(height),
-		)
-	}, [show, activeToolIndex])
+		measure()
+
+		const observer = new ResizeObserver(measure)
+		observer.observe(panel)
+
+		return () => observer.disconnect()
+	}, [show, activeToolIndex, activeState])
 
 	/**
 	 * 定位在渲染期同步算出来，不再经过 useState + useEffect。
@@ -311,7 +355,7 @@ export function ToolBar({
 		0,
 		Math.min(
 			activeToolIndex * TOOL_SLOT_WIDTH,
-			Math.max(0, toolbarSize.width - STYLE_PANEL_WIDTH),
+			Math.max(0, toolbarSize.width - panelWidth),
 		),
 	)
 
@@ -367,6 +411,16 @@ export function ToolBar({
 			>
 				<Pin className="w-4 h-4" />
 			</ToolButton>
+
+			<Separator />
+
+			<ToolButton
+				title="保存到本地"
+				primary
+				onClick={() => onTriggerEvent('SAVE_FILE')}
+			>
+				<Download className="w-4 h-4" />
+			</ToolButton>
 			<ToolButton
 				title="保存到剪贴板"
 				success
@@ -381,9 +435,13 @@ export function ToolBar({
 					className={`absolute z-[60] rounded-lg border border-[#4A4A4A] bg-[#383838] p-2 shadow-xl ${
 						panelUp ? 'bottom-full mb-2' : 'top-full mt-2'
 					}`}
-					style={{ left: panelLeft, width: STYLE_PANEL_WIDTH }}
+					style={{ left: panelLeft, width: panelWidth }}
 				>
-					{isMosaicMode ? (
+					{isStickerMode ? (
+						<StickerPanelBoundary>
+							<StickerPanel onPick={onPickSticker} />
+						</StickerPanelBoundary>
+					) : isMosaicMode ? (
 						<SizeSlider
 							label="笔刷"
 							value={mosaicWidth}

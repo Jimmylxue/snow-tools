@@ -8,6 +8,10 @@ export type TApp = {
 	 */
 	originAppName: string
 	/**
+	 * 包内所有本地化名字（含中文），检索时一起参与匹配
+	 */
+	aliases: string[]
+	/**
 	 * PNG data URL，直接给 <img src> 用
 	 */
 	iconUrl: string

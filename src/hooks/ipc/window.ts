@@ -34,6 +34,10 @@ export function sendCaptureSave(source: TCaptureSaveParams) {
 	ipc.send('CAPTURER_SAVE', source)
 }
 
+export function sendCaptureSaveFile(source: TCaptureSaveParams) {
+	ipc.send('CAPTURER_SAVE_FILE', source)
+}
+
 export function sendCaptureHover(source: TCaptureSaveParams) {
 	ipc.send('CAPTURER_HOVER', source)
 }

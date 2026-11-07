@@ -77,18 +77,24 @@ export async function saveImageToSystem(
 		})
 
 		if (canceled || !filePath) {
-			return { success: false, message: '用户取消保存' }
+			return { success: false, canceled: true, message: '用户取消保存' }
 		}
 
-		const imageBuffer = isRawPngBuffer(imageSource)
+		const pngBuffer = isRawPngBuffer(imageSource)
 			? Buffer.from(imageSource)
 			: normalizeImage(imageSource).toPNG()
+
+		/** 过滤器里可以选 JPEG，写出前要真正转码，否则会得到扩展名骗人的 PNG 数据 */
+		const imageBuffer = /\.jpe?g$/i.test(filePath)
+			? nativeImage.createFromBuffer(pngBuffer).toJPEG(92)
+			: pngBuffer
 
 		// 5. 写入文件
 		await fs.promises.writeFile(filePath, imageBuffer)
 
 		return {
 			success: true,
+			canceled: false,
 			path: filePath,
 			message: '图片保存成功',
 		}
@@ -100,6 +106,7 @@ export async function saveImageToSystem(
 		}
 		return {
 			success: false,
+			canceled: false,
 			message: errorMessage,
 		}
 	}

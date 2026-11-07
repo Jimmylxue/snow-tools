@@ -5,6 +5,7 @@ import { initRouter } from './router'
 import { appTray } from './config/tray'
 import { navigate } from './router/core'
 import { shouldStartHidden } from './biz/autoLaunch'
+import { registerStickerIpc } from './biz/sticker'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -63,6 +64,8 @@ app.on('will-quit', () => {
 })
 
 app.whenReady().then(async () => {
+	/** 表情包导入依赖 app.getPath，必须在 ready 之后注册 */
+	registerStickerIpc()
 	initRouter(shouldStartHidden())
 	if (is_mac) {
 		console.log(

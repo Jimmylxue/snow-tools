@@ -20,6 +20,30 @@ const GRID_COLUMNS = 6
 const MAX_VISIBLE_TOOLS = 18
 const visibleTools = allTools.slice(0, MAX_VISIBLE_TOOLS)
 
+/** 应用名/别名的命中等级：0 完全相等、1 前缀、2 包含，未命中为 -1 */
+function getAppMatchRank(app: TApp, keyword: string) {
+	return [app.appName, ...app.aliases].reduce((rank, name) => {
+		const upper = name.toUpperCase()
+		const current =
+			upper === keyword
+				? 0
+				: upper.startsWith(keyword)
+					? 1
+					: upper.includes(keyword)
+						? 2
+						: -1
+
+		if (current === -1) return rank
+		return rank === -1 ? current : Math.min(rank, current)
+	}, -1)
+}
+
+function isAppExactMatch(app: TApp, keyword: string) {
+	return [app.appName, ...app.aliases].some(
+		name => name.toUpperCase() === keyword,
+	)
+}
+
 export const SnowTools = () => {
 	const [input, setInput] = useState('')
 	const [selectedIndex, setSelectedIndex] = useState(0)
@@ -60,13 +84,13 @@ export const SnowTools = () => {
 		const matchedTools = allTools.filter(tool =>
 			tool.name.toUpperCase().includes(keyword),
 		)
+		/** 完全相等的排前面，输入「微信」时 WeChat 不会被「导出微信表情包」挤到后面 */
 		const matchedApps = apps
-			.filter(
-				app =>
-					app.appName.toUpperCase().includes(keyword) ||
-					app.originAppName.toUpperCase().includes(keyword),
-			)
+			.map(app => ({ app, rank: getAppMatchRank(app, keyword) }))
+			.filter(item => item.rank >= 0)
+			.sort((a, b) => a.rank - b.rank)
 			.slice(0, MAX_APP_RESULTS)
+			.map(item => item.app)
 
 		return [...matchedTools, ...matchedApps]
 	}, [input, apps])
@@ -83,13 +107,7 @@ export const SnowTools = () => {
 		if (allTools.some(tool => tool.name.toUpperCase() === keyword)) {
 			return null
 		}
-		if (
-			apps.some(
-				app =>
-					app.appName.toUpperCase() === keyword ||
-					app.originAppName.toUpperCase() === keyword,
-			)
-		) {
+		if (apps.some(app => isAppExactMatch(app, keyword))) {
 			return null
 		}
 

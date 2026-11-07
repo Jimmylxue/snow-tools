@@ -5,7 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { app, ipcMain, shell } from 'electron'
 import { TApp } from './type'
-import { getLocalAppName } from './utils'
+import { getAppNames } from './utils'
 
 const execFileAsync = promisify(execFile)
 
@@ -146,12 +146,18 @@ async function listAppBundles() {
 
 async function readApp(appPath: string): Promise<TApp> {
 	const originAppName = path.basename(appPath, '.app')
-	const [iconUrl, appName] = await Promise.all([
+	const [iconUrl, names] = await Promise.all([
 		readIconDataUrl(appPath, originAppName),
-		getLocalAppName(appPath, originAppName),
+		getAppNames(appPath, originAppName),
 	])
 
-	return { appName, originAppName, iconUrl, appPath }
+	return {
+		appName: names.appName,
+		aliases: names.aliases,
+		originAppName,
+		iconUrl,
+		appPath,
+	}
 }
 
 async function mapWithConcurrency<T, R>(

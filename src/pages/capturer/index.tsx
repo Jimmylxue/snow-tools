@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useCallback } from 'react'
 import {
 	sendCaptureHover,
 	sendCaptureSave,
+	sendCaptureSaveFile,
 	sendRouterClose,
 } from '@/hooks/ipc/window'
 import { ToolBar } from './components/ToolBar'
@@ -12,10 +13,13 @@ import {
 	TArrowAnnotation,
 	TCurrentMouseInfo,
 	TPaintStroke,
+	TRectangleAnnotation,
 	Tool,
 	TSelectionBounds,
 	TSelectionDrag,
 	TSelectionHandle,
+	TStickerAnnotation,
+	TStickerTransform,
 	TTextAnnotation,
 	TTextTransform,
 } from './type'
@@ -33,10 +37,14 @@ import {
 	drawCanvasImage,
 	getCanvasTextBounds,
 	measureTextSize,
+	clearStickerImages,
+	loadStickerImage,
 	CAPTURER_TEXT_BOX_PADDING,
 	CAPTURER_TEXT_FONT_FAMILY,
 	CAPTURER_TEXT_LINE_HEIGHT,
 } from './utils/canvas'
+import { markStickerUsed } from '@/hooks/sticker'
+import type { TStickerRecord } from '@/hooks/sticker/db'
 import { getScaledPosition } from './utils/utils'
 import {
 	clampPositionToBounds,
@@ -77,6 +85,17 @@ export function Capturer() {
 	const [fontSize, setFontSize] = useState(20)
 	/** 已提交的文字标注 */
 	const [texts, setTexts] = useState<TTextAnnotation[]>([])
+	/** 已贴上的表情，和文字一样是独立对象，可以二次拖动缩放 */
+	const [stickers, setStickers] = useState<TStickerAnnotation[]>([])
+	const [selectedStickerIndex, setSelectedStickerIndex] = useState<
+		number | null
+	>(null)
+	const [stickerTransform, setStickerTransform] =
+		useState<TStickerTransform | null>(null)
+	/** 贴纸图片解码完成后自增一次，驱动画布补重绘 */
+	const drawCanvasRef = useRef<() => void>(() => {})
+	/** 贴纸条目的 blob URL，关闭截图时统一回收 */
+	const stickerUrlsRef = useRef<string[]>([])
 	/** 涂鸦 / 马赛克 / 橡皮擦，按创建顺序存同一个数组，层序才正确 */
 	const [paints, setPaints] = useState<TPaintStroke[]>([])
 	const [currentPaint, setCurrentPaint] = useState<TPaintStroke | null>(null)
@@ -108,19 +127,18 @@ export function Capturer() {
 	const mouseInfoFrameRef = useRef<number | null>(null)
 	const latestMouseInfoRef = useRef<TCurrentMouseInfo>()
 	const drawFrameRef = useRef<number | null>(null)
+	/**
+	 * 标注的创建顺序计数：每提交一个标注取当前值再自增，
+	 * 画布按这个值合成，保证后创建的压在上面。
+	 */
+	const annotationZRef = useRef(1)
 
 	const containerRef = useRef<HTMLDivElement>(null)
 	const containerRect = containerRef?.current?.getBoundingClientRect()
 
-	const [rectangles, setRectangles] = useState<
-		Array<{ start: Position; end: Position; color: string; width: number }>
-	>([])
-	const [currentRectangle, setCurrentRectangle] = useState<{
-		start: Position
-		end: Position
-		color: string
-		width: number
-	} | null>(null)
+	const [rectangles, setRectangles] = useState<TRectangleAnnotation[]>([])
+	const [currentRectangle, setCurrentRectangle] =
+		useState<TRectangleAnnotation | null>(null)
 	/** 箭头标注与正在拖动的箭头 */
 	const [arrows, setArrows] = useState<TArrowAnnotation[]>([])
 	const [currentArrow, setCurrentArrow] = useState<TArrowAnnotation | null>(
@@ -154,6 +172,14 @@ export function Capturer() {
 			setTextTransform(null)
 			setSelectedTextIndex(null)
 			setSelectionDrag(null)
+			setStickers([])
+			setSelectedStickerIndex(null)
+			setStickerTransform(null)
+			annotationZRef.current = 1
+			/** 贴纸的 blob URL 和图片缓存都不跟着 React 树走，得手动清 */
+			stickerUrlsRef.current.forEach(url => URL.revokeObjectURL(url))
+			stickerUrlsRef.current = []
+			clearStickerImages()
 			restoreSelectionRef.current = null
 		})
 	}, [])
@@ -218,8 +244,10 @@ export function Capturer() {
 					color: drawColor,
 					size: Math.round(fontSize * (source?.scaleFactor ?? 1)),
 					rotation: 0,
+					z: annotationZRef.current,
 				},
 			])
+			annotationZRef.current += 1
 		}
 
 		setEditingText(null)
@@ -247,10 +275,9 @@ export function Capturer() {
 	}
 
 	/** 工具按钮按复选处理：再点一次当前工具即取消选择，回到无工具状态 */
-	const toggleTool = (
-		tool: 'rect' | 'arrow' | 'draw' | 'text' | 'mosaic' | 'eraser',
-	) => {
+	const toggleTool = (tool: Exclude<Tool, 'select'>) => {
 		setSelectedTextIndex(null)
+		setSelectedStickerIndex(null)
 		setActiveTool(activeTool === tool ? 'select' : tool)
 	}
 
@@ -306,6 +333,154 @@ export function Capturer() {
 			centerY,
 			startAngle: (Math.atan2(y - centerY, x - centerX) * 180) / Math.PI,
 			startRotation: text.rotation,
+		})
+	}
+
+	/**
+	 * 插入一张表情贴纸。
+	 * 默认贴到选区正中，最长边不超过 260 设备像素、也不超过选区的 45% 短边，
+	 * 小选区里不会一贴就糊满整块。
+	 */
+	const insertSticker = useCallback(
+		(record: TStickerRecord) => {
+			if (!selection) return
+
+			const bounds = getSelectionBounds(selection)
+			const src = URL.createObjectURL(record.blob)
+			stickerUrlsRef.current.push(src)
+
+			const naturalWidth = record.width || 1
+			const naturalHeight = record.height || 1
+			const targetLongest = Math.min(
+				260,
+				Math.max(
+					48,
+					Math.min(bounds.width, bounds.height) * 0.45,
+				),
+			)
+			const ratio = targetLongest / Math.max(naturalWidth, naturalHeight)
+			const width = Math.max(1, Math.round(naturalWidth * ratio))
+			const height = Math.max(1, Math.round(naturalHeight * ratio))
+
+			setStickers(prev => [
+				...prev,
+				{
+					id: record.id,
+					src,
+					x: Math.round(bounds.left + (bounds.width - width) / 2),
+					y: Math.round(bounds.top + (bounds.height - height) / 2),
+					width,
+					height,
+					rotation: 0,
+					z: annotationZRef.current,
+				},
+			])
+			annotationZRef.current += 1
+
+			setSelectedStickerIndex(stickers.length)
+			/** 选完立刻收起表情面板回到选择工具，贴纸保留控制框，可以直接拖动缩放 */
+			setActiveTool('select')
+			/** 解码完再补一帧重绘，否则插入瞬间画布上拿不到图 */
+			loadStickerImage(src, () => drawCanvasRef.current())
+			void markStickerUsed(record.id)
+		},
+		[selection, stickers.length],
+	)
+
+	/** 命中测试：点是否落在某张贴纸上（按 z 取最上面的一张），考虑旋转 */
+	const findStickerAt = useCallback(
+		(position: Position) => {
+			let hit: number | null = null
+			let topZ = -Infinity
+
+			stickers.forEach((sticker, index) => {
+				const centerX = sticker.x + sticker.width / 2
+				const centerY = sticker.y + sticker.height / 2
+				const angle = ((sticker.rotation || 0) * Math.PI) / 180
+				const dx = position.x - centerX
+				const dy = position.y - centerY
+				/** 反向旋转到贴纸本地坐标，再按包围盒判断 */
+				const localX = dx * Math.cos(angle) + dy * Math.sin(angle)
+				const localY = -dx * Math.sin(angle) + dy * Math.cos(angle)
+
+				if (
+					Math.abs(localX) <= sticker.width / 2 &&
+					Math.abs(localY) <= sticker.height / 2 &&
+					sticker.z > topZ
+				) {
+					hit = index
+					topZ = sticker.z
+				}
+			})
+
+			return hit
+		},
+		[stickers],
+	)
+
+	/** 开始拖动贴纸（画布设备像素坐标），选择工具里直接点中表情本体也走这里 */
+	const beginStickerMove = useCallback(
+		(index: number, x: number, y: number) => {
+			const sticker = stickers[index]
+			if (!sticker) return
+
+			setSelectedStickerIndex(index)
+			setSelectedTextIndex(null)
+			setStickerTransform({
+				mode: 'move',
+				index,
+				offsetX: x - sticker.x,
+				offsetY: y - sticker.y,
+			})
+		},
+		[stickers],
+	)
+
+	/** 贴纸和文字一样：拖本体移动，拖四角等比缩放，拖顶部圆点旋转 */
+	const startStickerTransform = (
+		mode: TStickerTransform['mode'],
+		index: number,
+		e: React.MouseEvent,
+	) => {
+		e.preventDefault()
+		e.stopPropagation()
+
+		const sticker = stickers[index]
+		if (!sticker) return
+
+		const { x, y } = getScaledPosition(e, visibleCanvasRef.current)
+
+		if (mode === 'move') {
+			beginStickerMove(index, x, y)
+			return
+		}
+
+		setSelectedStickerIndex(index)
+		setSelectedTextIndex(null)
+
+		const centerX = sticker.x + sticker.width / 2
+		const centerY = sticker.y + sticker.height / 2
+
+		if (mode === 'scale') {
+			setStickerTransform({
+				mode,
+				index,
+				centerX,
+				centerY,
+				startDistance: Math.max(1, Math.hypot(x - centerX, y - centerY)),
+				startWidth: sticker.width,
+				startHeight: sticker.height,
+			})
+			return
+		}
+
+		setStickerTransform({
+			mode,
+			index,
+			centerX,
+			centerY,
+			startAngle: (Math.atan2(y - centerY, x - centerX) * 180) / Math.PI,
+			startRotation: sticker.rotation,
 		})
 	}
 
@@ -408,6 +583,11 @@ export function Capturer() {
 		(e: React.MouseEvent) => {
 			if (!isSelecting) return
 
+			/** 在画布空白处按下时收起贴纸控制框；贴纸自己的控制框会 stopPropagation，不回到这里 */
+			if (activeTool !== 'sticker' && selectedStickerIndex !== null) {
+				setSelectedStickerIndex(null)
+			}
+
 			const { x, y } = getScaledPosition(e, visibleCanvasRef.current)
 
 			if (activeTool === 'text') {
@@ -423,6 +603,15 @@ export function Capturer() {
 			if (activeTool === 'select') {
 				if (showTools) {
 					if (!selection) return
+
+					/** 直接点中表情本体：拖动这张表情，而不是拖选区 */
+					const stickerIndex = findStickerAt({ x, y })
+
+					if (stickerIndex !== null) {
+						e.preventDefault()
+						beginStickerMove(stickerIndex, x, y)
+						return
+					}
 
 					const bounds = getSelectionBounds(selection)
 
@@ -453,6 +642,7 @@ export function Capturer() {
 					path: [{ x, y }],
 					color: drawColor,
 					width: drawWidth,
+					z: annotationZRef.current,
 				})
 			} else if (activeTool === 'rect') {
 				setDrawing(true)
@@ -461,6 +651,7 @@ export function Capturer() {
 					end: { x, y },
 					color: drawColor,
 					width: drawWidth,
+					z: annotationZRef.current,
 				})
 			} else if (activeTool === 'arrow') {
 				/** 箭头只在选区内画，选区外按下直接忽略 */
@@ -477,6 +668,7 @@ export function Capturer() {
 					end: { x, y },
 					color: drawColor,
 					width: drawWidth,
+					z: annotationZRef.current,
 				})
 			} else if (activeTool === 'mosaic') {
 				setDrawing(true)
@@ -484,6 +676,7 @@ export function Capturer() {
 					kind: 'mosaic',
 					path: [{ x, y }],
 					width: mosaicWidth,
+					z: annotationZRef.current,
 				})
 			} else if (activeTool === 'eraser') {
 				setDrawing(true)
@@ -491,7 +684,11 @@ export function Capturer() {
 					kind: 'eraser',
 					path: [{ x, y }],
 					width: eraserWidth,
+					z: annotationZRef.current,
 				})
+			} else if (activeTool === 'sticker') {
+				/** 点画布空白处取消选中，控制框不要一直挂着 */
+				setSelectedStickerIndex(null)
 			}
 		},
 		[
@@ -505,6 +702,9 @@ export function Capturer() {
 			mosaicWidth,
 			eraserWidth,
 			startSelectionMove,
+			selectedStickerIndex,
+			findStickerAt,
+			beginStickerMove,
 		],
 	)
 
@@ -513,6 +713,71 @@ export function Capturer() {
 			if (!visibleCanvasRef.current) return
 
 			const { x, y } = getScaledPosition(e, visibleCanvasRef.current)
+
+			if (stickerTransform) {
+				setStickers(prev =>
+					prev.map((sticker, index) => {
+						if (index !== stickerTransform.index) return sticker
+
+						if (stickerTransform.mode === 'move') {
+							return {
+								...sticker,
+								x: Math.round(x - stickerTransform.offsetX),
+								y: Math.round(y - stickerTransform.offsetY),
+							}
+						}
+
+						if (stickerTransform.mode === 'scale') {
+							const distance = Math.hypot(
+								x - stickerTransform.centerX,
+								y - stickerTransform.centerY,
+							)
+							/** 等比缩放，表情被拉扁就不好看了 */
+							const ratio =
+								distance / stickerTransform.startDistance
+							const width = Math.max(
+								16,
+								Math.round(stickerTransform.startWidth * ratio),
+							)
+							const height = Math.max(
+								16,
+								Math.round(stickerTransform.startHeight * ratio),
+							)
+
+							return {
+								...sticker,
+								width,
+								height,
+								x: Math.round(
+									stickerTransform.centerX - width / 2,
+								),
+								y: Math.round(
+									stickerTransform.centerY - height / 2,
+								),
+							}
+						}
+
+						const angle =
+							(Math.atan2(
+								y - stickerTransform.centerY,
+								x - stickerTransform.centerX,
+							) *
+								180) /
+							Math.PI
+						const rotation =
+							stickerTransform.startRotation +
+							(angle - stickerTransform.startAngle)
+
+						return {
+							...sticker,
+							rotation: e.shiftKey
+								? Math.round(rotation / 15) * 15
+								: Math.round(rotation),
+						}
+					}),
+				)
+				return
+			}
 
 			if (textTransform) {
 				setTexts(prev =>
@@ -642,6 +907,7 @@ export function Capturer() {
 			currentArrow,
 			showTools,
 			textTransform,
+			stickerTransform,
 		],
 	)
 
@@ -680,11 +946,13 @@ export function Capturer() {
 		) {
 			setPaints(prev => [...prev, currentPaint])
 			setCurrentPaint(null)
+			annotationZRef.current += 1
 		}
 
 		if (drawing && currentRectangle && activeTool === 'rect') {
 			setRectangles(prev => [...prev, currentRectangle])
 			setCurrentRectangle(null)
+			annotationZRef.current += 1
 		}
 
 		if (drawing && currentArrow && activeTool === 'arrow') {
@@ -696,6 +964,7 @@ export function Capturer() {
 
 			if (length >= 4) {
 				setArrows(prev => [...prev, currentArrow])
+				annotationZRef.current += 1
 			}
 
 			setCurrentArrow(null)
@@ -703,6 +972,7 @@ export function Capturer() {
 
 		setDrawing(false)
 		setTextTransform(null)
+		setStickerTransform(null)
 	}, [
 		isSelecting,
 		selection,
@@ -716,7 +986,7 @@ export function Capturer() {
 	])
 
 	const completeSelection = useCallback(
-		async (isHoverCapture: boolean = false) => {
+		async (target: 'clipboard' | 'hover' | 'file' = 'clipboard') => {
 			const canvas = visibleCanvasRef.current
 
 			if (!selection || !canvas || !backgroundImage || !source) return
@@ -739,6 +1009,7 @@ export function Capturer() {
 								color: drawColor,
 								size: Math.round(fontSize * source.scaleFactor),
 								rotation: 0,
+								z: annotationZRef.current,
 							},
 						]
 					: texts
@@ -757,6 +1028,7 @@ export function Capturer() {
 				finalTexts,
 				arrows,
 				currentArrow,
+				stickers,
 			)
 
 			const params = {
@@ -783,8 +1055,10 @@ export function Capturer() {
 				},
 			}
 
-			if (isHoverCapture) {
+			if (target === 'hover') {
 				sendCaptureHover(params)
+			} else if (target === 'file') {
+				sendCaptureSaveFile(params)
 			} else {
 				sendCaptureSave(params)
 			}
@@ -803,6 +1077,7 @@ export function Capturer() {
 			fontSize,
 			arrows,
 			currentArrow,
+			stickers,
 		],
 	)
 
@@ -811,7 +1086,7 @@ export function Capturer() {
 			if (!selection) return
 
 			try {
-				await completeSelection(isHoverCapture)
+				await completeSelection(isHoverCapture ? 'hover' : 'clipboard')
 				sendRouterClose('capturer')
 			} catch (error) {
 				/** 导出失败时保留遮罩，让用户能重试或手动取消 */
@@ -825,6 +1100,20 @@ export function Capturer() {
 		() => finishCapture(false),
 		[finishCapture],
 	)
+
+	const saveScreenshotToFile = useCallback(async () => {
+		if (!selection) return
+
+		try {
+			/**
+			 * 主进程会弹系统保存框，保存成功后由主进程关闭遮罩；
+			 * 用户取消时保留当前截图和标注，可以继续编辑或重新保存
+			 */
+			await completeSelection('file')
+		} catch (error) {
+			console.error('导出选区失败:', error)
+		}
+	}, [selection, completeSelection])
 
 	const hoverScreenshot = useCallback(
 		() => finishCapture(true),
@@ -852,6 +1141,7 @@ export function Capturer() {
 			texts,
 			arrows,
 			currentArrow,
+			stickers,
 		)
 	}, [
 		source,
@@ -864,7 +1154,16 @@ export function Capturer() {
 		texts,
 		arrows,
 		currentArrow,
+		stickers,
 	])
+
+	/**
+	 * 贴纸图片是异步解码的，解码完成时 stickers 早就渲染过了，
+	 * 靠 ref 拿到最新的重绘函数补一帧，比用一个计数 state 触发整树重渲染更轻。
+	 */
+	useEffect(() => {
+		drawCanvasRef.current = drawCanvas
+	}, [drawCanvas])
 
 	useEffect(() => {
 		if (drawFrameRef.current !== null) {
@@ -900,6 +1199,8 @@ export function Capturer() {
 			if (event.key === 'Escape') {
 				setTextTransform(null)
 				setSelectedTextIndex(null)
+				setStickerTransform(null)
+				setSelectedStickerIndex(null)
 
 				/** 正在拖动选区时，Esc 只撤销这次拖动，选区回到按下前的样子 */
 				if (selectionDrag) {
@@ -920,6 +1221,7 @@ export function Capturer() {
 					setArrows([])
 					setCurrentArrow(null)
 					setTexts([])
+					setStickers([])
 					setShowTools(false)
 					setActiveTool('select')
 				} else if (selection) {
@@ -934,6 +1236,7 @@ export function Capturer() {
 					setArrows([])
 					setCurrentArrow(null)
 					setTexts([])
+					setStickers([])
 					ipc.send('CAPTURE_LOG', 'CAPTURE_WINDOWS_CLOSE')
 					sendRouterClose('capturer')
 				}
@@ -945,15 +1248,26 @@ export function Capturer() {
 			} else if (
 				(event.key === 'Delete' || event.key === 'Backspace') &&
 				!editingText &&
-				selectedTextIndex !== null
+				(selectedTextIndex !== null || selectedStickerIndex !== null)
 			) {
-				/** 选中某条文字后按删除键，整条移除 */
+				/** 选中文字或贴纸后按删除键，整条移除 */
 				event.preventDefault()
-				setTexts(prev =>
-					prev.filter((_, index) => index !== selectedTextIndex),
-				)
-				setSelectedTextIndex(null)
-				setTextTransform(null)
+
+				if (selectedStickerIndex !== null) {
+					setStickers(prev =>
+						prev.filter((_, index) => index !== selectedStickerIndex),
+					)
+					setSelectedStickerIndex(null)
+					setStickerTransform(null)
+				}
+
+				if (selectedTextIndex !== null) {
+					setTexts(prev =>
+						prev.filter((_, index) => index !== selectedTextIndex),
+					)
+					setSelectedTextIndex(null)
+					setTextTransform(null)
+				}
 			} else if (
 				(event.key === 'ArrowUp' ||
 					event.key === 'ArrowDown' ||
@@ -1006,6 +1320,7 @@ export function Capturer() {
 		saveScreenshot,
 		editingText,
 		selectedTextIndex,
+		selectedStickerIndex,
 		activeTool,
 		source,
 		selectionDrag,
@@ -1069,7 +1384,11 @@ export function Capturer() {
 		? 'none'
 		: activeTool === 'text'
 			? 'text'
-			: activeTool === 'arrow'
+			: activeTool === 'sticker'
+				? cursorInsideSelection
+					? 'copy'
+					: 'default'
+				: activeTool === 'arrow'
 				? drawing || cursorInsideSelection
 					? 'crosshair'
 					: 'default'
@@ -1153,6 +1472,56 @@ export function Capturer() {
 								</div>
 							)
 						})}
+					{/* 贴纸控制框：表情工具下全部可见；选完面板收起后，保留刚选中那张的控制框，随时能拖 */}
+					{stickers.map((sticker, index) => {
+						if (
+							activeTool !== 'sticker' &&
+							selectedStickerIndex !== index
+						) {
+							return null
+						}
+
+						return (
+							<div
+								key={`${sticker.src}-${index}`}
+								onMouseDown={e =>
+									startStickerTransform('move', index, e)
+								}
+								title="拖动移动，拖四角等比缩放，拖顶部圆点旋转，Delete 删除"
+								className={`absolute z-[55] cursor-move border ${
+									selectedStickerIndex === index
+										? 'border-solid border-[#1E90FF]'
+										: 'border-dashed border-white/70'
+								}`}
+								style={{
+									left: sticker.x / source.scaleFactor,
+									top: sticker.y / source.scaleFactor,
+									width: sticker.width / source.scaleFactor,
+									height: sticker.height / source.scaleFactor,
+									transform: `rotate(${sticker.rotation || 0}deg)`,
+								}}
+							>
+								{TEXT_SCALE_HANDLES.map(handle => (
+									<div
+										key={handle.position}
+										onMouseDown={e =>
+											startStickerTransform('scale', index, e)
+										}
+										className={`absolute w-2 h-2 bg-white border border-[#1E90FF] ${handle.position}`}
+										style={{ cursor: handle.cursor }}
+									/>
+								))}
+								<div className="absolute left-1/2 -top-3 w-px h-3 bg-white/70 -translate-x-1/2 pointer-events-none" />
+								<div
+									onMouseDown={e =>
+										startStickerTransform('rotate', index, e)
+									}
+									title="旋转（按住 Shift 吸附 15°）"
+									className="absolute left-1/2 -top-6 -translate-x-1/2 w-3 h-3 rounded-full bg-white border border-[#1E90FF] cursor-grab"
+								/>
+							</div>
+						)
+					})}
 					{editingText && source && (
 						<textarea
 							ref={textInputRef}
@@ -1200,13 +1569,15 @@ export function Capturer() {
 				</div>
 			)}
 
-			{/* 选中加工工具时不显示；有选区后只在选区内显示 */}
-			{activeTool === 'select' && cursorInsideSelection && (
-				<PixelColor
-					currentMouseInfo={currentMouseInfo}
-					visibleCanvasRef={visibleCanvasRef.current}
-				/>
-			)}
+			{/* 选中加工工具时不显示；刚贴完表情、控制框还在时也不显示，避免取色面板压住贴纸 */}
+			{activeTool === 'select' &&
+				selectedStickerIndex === null &&
+				cursorInsideSelection && (
+					<PixelColor
+						currentMouseInfo={currentMouseInfo}
+						visibleCanvasRef={visibleCanvasRef.current}
+					/>
+				)}
 
 			{/* 画笔类工具的圆圈光标，直径就是笔刷粗细 */}
 			{isBrushTool && isHoveringCanvas && currentMouseInfo && source && (
@@ -1239,6 +1610,7 @@ export function Capturer() {
 				eraserWidth={eraserWidth}
 				onMosaicWidthChange={setMosaicWidth}
 				onEraserWidthChange={setEraserWidth}
+				onPickSticker={insertSticker}
 				onColorChange={setDrawColor}
 				onFontSizeChange={setFontSize}
 				onWidthChange={setDrawWidth}
@@ -1272,6 +1644,9 @@ export function Capturer() {
 						case 'ERASER':
 							toggleTool('eraser')
 							break
+						case 'STICKER':
+							toggleTool('sticker')
+							break
 						case 'CLEAR_DRAW':
 							setPaints([])
 							setCurrentPaint(null)
@@ -1280,10 +1655,13 @@ export function Capturer() {
 							setArrows([])
 							setCurrentArrow(null)
 							setTexts([])
+							setStickers([])
 							setEditingText(null)
 							setTextDraft('')
 							setTextTransform(null)
 							setSelectedTextIndex(null)
+							setStickerTransform(null)
+							setSelectedStickerIndex(null)
 							break
 						case 'CANCEL':
 							cancelScreenshot()
@@ -1291,6 +1669,9 @@ export function Capturer() {
 							break
 						case 'SAVE':
 							saveScreenshot()
+							break
+						case 'SAVE_FILE':
+							saveScreenshotToFile()
 							break
 						case 'HOVER':
 							hoverScreenshot()
