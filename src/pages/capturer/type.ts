@@ -99,6 +99,25 @@ export type TSelectionDrag =
 		originY: number
 	}
 
+/** 对已画的框选矩形做二次调整：整体移动或拖手柄改尺寸，坐标为画布设备像素 */
+export type TRectTransform =
+	| {
+			mode: 'move'
+			index: number
+			/** 按下瞬间的包围盒，作为整段拖动的基准 */
+			bounds: TSelectionBounds
+			originX: number
+			originY: number
+		}
+	| {
+			mode: 'resize'
+			index: number
+			handle: TSelectionHandle
+			bounds: TSelectionBounds
+			originX: number
+			originY: number
+		}
+
 /** 箭头标注，坐标为画布设备像素，从 start 指向 end */
 export type TArrowAnnotation = TAnnotationBase & {
 	start: Position

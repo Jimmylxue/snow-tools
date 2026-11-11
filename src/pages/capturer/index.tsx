@@ -14,6 +14,7 @@ import {
 	TCurrentMouseInfo,
 	TPaintStroke,
 	TRectangleAnnotation,
+	TRectTransform,
 	Tool,
 	TSelectionBounds,
 	TSelectionDrag,
@@ -53,6 +54,8 @@ import {
 	isPositionInBounds,
 	moveSelection,
 	resizeSelection,
+	SELECTION_HANDLE_LAYOUT,
+	SELECTION_HANDLE_SIZE,
 	selectionFromBounds,
 } from './utils/selection'
 
@@ -139,6 +142,13 @@ export function Capturer() {
 	const [rectangles, setRectangles] = useState<TRectangleAnnotation[]>([])
 	const [currentRectangle, setCurrentRectangle] =
 		useState<TRectangleAnnotation | null>(null)
+	/** 当前选中的框选矩形下标，控制框和 Delete 删除都跟着它 */
+	const [selectedRectIndex, setSelectedRectIndex] = useState<number | null>(
+		null,
+	)
+	const [rectTransform, setRectTransform] = useState<TRectTransform | null>(
+		null,
+	)
 	/** 箭头标注与正在拖动的箭头 */
 	const [arrows, setArrows] = useState<TArrowAnnotation[]>([])
 	const [currentArrow, setCurrentArrow] = useState<TArrowAnnotation | null>(
@@ -164,6 +174,8 @@ export function Capturer() {
 			setCurrentPaint(null)
 			setRectangles([])
 			setCurrentRectangle(null)
+			setSelectedRectIndex(null)
+			setRectTransform(null)
 			setArrows([])
 			setCurrentArrow(null)
 			setTexts([])
@@ -278,6 +290,8 @@ export function Capturer() {
 	const toggleTool = (tool: Exclude<Tool, 'select'>) => {
 		setSelectedTextIndex(null)
 		setSelectedStickerIndex(null)
+		setSelectedRectIndex(null)
+		setRectTransform(null)
 		setActiveTool(activeTool === tool ? 'select' : tool)
 	}
 
@@ -436,6 +450,80 @@ export function Capturer() {
 		[stickers],
 	)
 
+	/** 命中测试：点是否落在某个框选矩形里（按 z 取最上面的一层） */
+	const findRectAt = useCallback(
+		(position: Position) => {
+			let hit: number | null = null
+			let topZ = -Infinity
+
+			rectangles.forEach((rect, index) => {
+				const bounds = getSelectionBounds({
+					start: rect.start,
+					end: rect.end,
+				})
+
+				if (
+					isPositionInBounds(position, bounds) &&
+					rect.z > topZ
+				) {
+					hit = index
+					topZ = rect.z
+				}
+			})
+
+			return hit
+		},
+		[rectangles],
+	)
+
+	/** 开始拖动已画的框选矩形：整体移动，尺寸由手柄负责 */
+	const beginRectMove = useCallback(
+		(index: number, x: number, y: number) => {
+			const rect = rectangles[index]
+			if (!rect) return
+
+			setSelectedRectIndex(index)
+			setSelectedTextIndex(null)
+			setSelectedStickerIndex(null)
+			setRectTransform({
+				mode: 'move',
+				index,
+				bounds: getSelectionBounds({ start: rect.start, end: rect.end }),
+				originX: x,
+				originY: y,
+			})
+		},
+		[rectangles],
+	)
+
+	/** 拖框选矩形的八个手柄改尺寸（坐标均为画布设备像素） */
+	const startRectResize = (
+		index: number,
+		handle: TSelectionHandle,
+		e: React.MouseEvent,
+	) => {
+		e.preventDefault()
+		e.stopPropagation()
+
+		const rect = rectangles[index]
+		if (!rect) return
+
+		setSelectedRectIndex(index)
+		setSelectedTextIndex(null)
+		setSelectedStickerIndex(null)
+
+		const { x, y } = getScaledPosition(e, visibleCanvasRef.current)
+
+		setRectTransform({
+			mode: 'resize',
+			index,
+			handle,
+			bounds: getSelectionBounds({ start: rect.start, end: rect.end }),
+			originX: x,
+			originY: y,
+		})
+	}
+
 	/** 贴纸和文字一样：拖本体移动，拖四角等比缩放，拖顶部圆点旋转 */
 	const startStickerTransform = (
 		mode: TStickerTransform['mode'],
@@ -588,6 +676,11 @@ export function Capturer() {
 				setSelectedStickerIndex(null)
 			}
 
+			/** 框选矩形的选中框同理 */
+			if (activeTool !== 'rect' && selectedRectIndex !== null) {
+				setSelectedRectIndex(null)
+			}
+
 			const { x, y } = getScaledPosition(e, visibleCanvasRef.current)
 
 			if (activeTool === 'text') {
@@ -645,6 +738,16 @@ export function Capturer() {
 					z: annotationZRef.current,
 				})
 			} else if (activeTool === 'rect') {
+				/** 点中已画的矩形：拖动它而不是画新的；空白处才开新框 */
+				const rectIndex = findRectAt({ x, y })
+
+				if (rectIndex !== null) {
+					e.preventDefault()
+					beginRectMove(rectIndex, x, y)
+					return
+				}
+
+				setSelectedRectIndex(null)
 				setDrawing(true)
 				setCurrentRectangle({
 					start: { x, y },
@@ -703,8 +806,11 @@ export function Capturer() {
 			eraserWidth,
 			startSelectionMove,
 			selectedStickerIndex,
+			selectedRectIndex,
 			findStickerAt,
 			beginStickerMove,
+			findRectAt,
+			beginRectMove,
 		],
 	)
 
@@ -713,6 +819,59 @@ export function Capturer() {
 			if (!visibleCanvasRef.current) return
 
 			const { x, y } = getScaledPosition(e, visibleCanvasRef.current)
+
+			if (rectTransform) {
+				setRectangles(prev =>
+					prev.map((rect, index) => {
+						if (index !== rectTransform.index) return rect
+
+						const { bounds } = rectTransform
+						const dx = x - rectTransform.originX
+						const dy = y - rectTransform.originY
+
+						let left = bounds.left
+						let top = bounds.top
+						let right = bounds.left + bounds.width
+						let bottom = bounds.top + bounds.height
+
+						if (rectTransform.mode === 'move') {
+							left += dx
+							right += dx
+							top += dy
+							bottom += dy
+						} else {
+							/** 只动被拖的那条边 / 那个角，对边保持不动 */
+							const minSize = 8
+							const { handle } = rectTransform
+
+							if (handle.includes('e')) {
+								right = Math.max(left + minSize, right + dx)
+							} else if (handle.includes('w')) {
+								left = Math.min(right - minSize, left + dx)
+							}
+
+							if (handle.includes('s')) {
+								bottom = Math.max(top + minSize, bottom + dy)
+							} else if (handle.includes('n')) {
+								top = Math.min(bottom - minSize, top + dy)
+							}
+						}
+
+						return {
+							...rect,
+							start: {
+								x: Math.round(left),
+								y: Math.round(top),
+							},
+							end: {
+								x: Math.round(right),
+								y: Math.round(bottom),
+							},
+						}
+					}),
+				)
+				return
+			}
 
 			if (stickerTransform) {
 				setStickers(prev =>
@@ -908,6 +1067,7 @@ export function Capturer() {
 			showTools,
 			textTransform,
 			stickerTransform,
+			rectTransform,
 		],
 	)
 
@@ -973,6 +1133,7 @@ export function Capturer() {
 		setDrawing(false)
 		setTextTransform(null)
 		setStickerTransform(null)
+		setRectTransform(null)
 	}, [
 		isSelecting,
 		selection,
@@ -1201,6 +1362,8 @@ export function Capturer() {
 				setSelectedTextIndex(null)
 				setStickerTransform(null)
 				setSelectedStickerIndex(null)
+				setRectTransform(null)
+				setSelectedRectIndex(null)
 
 				/** 正在拖动选区时，Esc 只撤销这次拖动，选区回到按下前的样子 */
 				if (selectionDrag) {
@@ -1218,6 +1381,8 @@ export function Capturer() {
 					setCurrentPaint(null)
 					setRectangles([])
 					setCurrentRectangle(null)
+					setSelectedRectIndex(null)
+					setRectTransform(null)
 					setArrows([])
 					setCurrentArrow(null)
 					setTexts([])
@@ -1233,6 +1398,8 @@ export function Capturer() {
 					setCurrentPaint(null)
 					setRectangles([])
 					setCurrentRectangle(null)
+					setSelectedRectIndex(null)
+					setRectTransform(null)
 					setArrows([])
 					setCurrentArrow(null)
 					setTexts([])
@@ -1248,10 +1415,20 @@ export function Capturer() {
 			} else if (
 				(event.key === 'Delete' || event.key === 'Backspace') &&
 				!editingText &&
-				(selectedTextIndex !== null || selectedStickerIndex !== null)
+				(selectedTextIndex !== null ||
+					selectedStickerIndex !== null ||
+					selectedRectIndex !== null)
 			) {
-				/** 选中文字或贴纸后按删除键，整条移除 */
+				/** 选中文字 / 贴纸 / 框选矩形后按删除键，整条移除 */
 				event.preventDefault()
+
+				if (selectedRectIndex !== null) {
+					setRectangles(prev =>
+						prev.filter((_, index) => index !== selectedRectIndex),
+					)
+					setSelectedRectIndex(null)
+					setRectTransform(null)
+				}
 
 				if (selectedStickerIndex !== null) {
 					setStickers(prev =>
@@ -1321,6 +1498,7 @@ export function Capturer() {
 		editingText,
 		selectedTextIndex,
 		selectedStickerIndex,
+		selectedRectIndex,
 		activeTool,
 		source,
 		selectionDrag,
@@ -1522,6 +1700,63 @@ export function Capturer() {
 							</div>
 						)
 					})}
+					{/* 框选矩形的控制框：框选工具下全部可调；切到别的工具后，保留选中那个的框 */}
+					{rectangles.map((rect, index) => {
+						if (
+							activeTool !== 'rect' &&
+							selectedRectIndex !== index
+						) {
+							return null
+						}
+
+						const bounds = getSelectionBounds({
+							start: rect.start,
+							end: rect.end,
+						})
+
+						return (
+							<div
+								key={`rect-${index}`}
+								onMouseDown={e => {
+									e.preventDefault()
+									e.stopPropagation()
+									const { x, y } = getScaledPosition(
+										e,
+										visibleCanvasRef.current,
+									)
+									beginRectMove(index, x, y)
+								}}
+								title="拖动移动，拖手柄调整尺寸，Delete 删除"
+								className={`absolute z-[55] cursor-move border ${
+									selectedRectIndex === index
+										? 'border-solid border-[#1E90FF]'
+										: 'border-dashed border-white/70'
+								}`}
+								style={{
+									left: bounds.left / source.scaleFactor,
+									top: bounds.top / source.scaleFactor,
+									width: bounds.width / source.scaleFactor,
+									height: bounds.height / source.scaleFactor,
+								}}
+							>
+								{SELECTION_HANDLE_LAYOUT.map(handle => (
+									<div
+										key={handle.handle}
+										onMouseDown={e =>
+											startRectResize(index, handle.handle, e)
+										}
+										className="absolute z-[56] rounded-[1px] border border-[#1E90FF] bg-white"
+										style={{
+											...handle.style,
+											width: SELECTION_HANDLE_SIZE,
+											height: SELECTION_HANDLE_SIZE,
+											cursor: handle.cursor,
+										}}
+									/>
+								))}
+							</div>
+						)
+					})}
 					{editingText && source && (
 						<textarea
 							ref={textInputRef}
@@ -1652,6 +1887,8 @@ export function Capturer() {
 							setCurrentPaint(null)
 							setRectangles([])
 							setCurrentRectangle(null)
+							setSelectedRectIndex(null)
+							setRectTransform(null)
 							setArrows([])
 							setCurrentArrow(null)
 							setTexts([])
