@@ -123,6 +123,11 @@ class CaptureWindow implements TWindows {
 		this.isReady = false
 		this.instance = new BrowserWindow({
 			icon: path.join(process.env.VITE_PUBLIC || '', 'logo.png'),
+			/**
+			 * macOS 上用 panel：show() 不激活 App（NonactivatingPanel），
+			 * 否则在别的应用的全屏 Space 里截屏会把系统切回本应用的桌面。
+			 */
+			type: is_mac ? 'panel' : undefined,
 			webPreferences: {
 				preload: path.join(__dirname, 'preload.mjs'),
 				backgroundThrottling: false,

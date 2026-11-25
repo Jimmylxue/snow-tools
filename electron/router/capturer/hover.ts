@@ -63,6 +63,8 @@ class HoverWindows {
 
 		const instance = new BrowserWindow({
 			icon: path.join(process.env.VITE_PUBLIC || '', 'logo.png'),
+			/** 同截图遮罩：panel 的 show() 不激活 App，钉图时不会把全屏 Space 切走 */
+			type: is_mac ? 'panel' : undefined,
 			webPreferences: {
 				preload: path.join(__dirname, 'preload.mjs'),
 				additionalArguments: [`--window-id=${id}`],
