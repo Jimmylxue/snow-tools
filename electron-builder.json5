@@ -12,7 +12,9 @@
 		{
 			from: 'electron/modules/nsevent-listener/build/Release',
 			to: 'electron/modules/nsevent-listener/build/Release',
-			filter: ['**/*'],
+			// 只带最终 .node：obj.target/.o 等编译中间产物若打进去，
+			// codesign 会逐个签名并在 .o 上因时间戳服务失败导致构建中断
+			filter: ['*.node'],
 		},
 		// 添加图标资源
 		{
