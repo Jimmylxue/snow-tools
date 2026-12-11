@@ -138,7 +138,12 @@ class CaptureWindow implements TWindows {
 			frame: false,
 			alwaysOnTop: true,
 			show: false,
-			fullscreenable: true,
+			/**
+			 * 必须为 false：true 会让窗口带 FullScreenPrimary，与浮在全屏
+			 * Space 上的 FullScreenAuxiliary 互斥，遮罩会被归回自己桌面，
+			 * 在别的应用全屏 Space 里触发截屏时只能切过去才能操作。
+			 */
+			fullscreenable: false,
 			roundedCorners: false,
 			backgroundColor: '#000000',
 		})
